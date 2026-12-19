@@ -38,11 +38,51 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 
 export type ServerUserState = Omit<UserProfileState, 'userReviews' | 'settings'> & {
   telegramId: number;
+  username?: string | null;
   isAdmin: boolean;
+  channelBonusClaimed?: boolean;
+  channelBonusStars?: number;
+  channelUrl?: string | null;
 };
 
 export async function fetchServerProfile(): Promise<ServerUserState> {
   return apiFetch<ServerUserState>('/api/me');
+}
+
+export async function checkChannelSubscription(): Promise<{
+  ok: boolean;
+  subscribed: boolean;
+  alreadyClaimed: boolean;
+  awarded: boolean;
+  bonusStars: number;
+  channelUrl: string | null;
+  message: string;
+  state: ServerUserState;
+}> {
+  return apiFetch('/api/channel/check', {
+    method: 'POST',
+  });
+}
+
+export async function adminAddStars(
+  amountStars: number,
+  target?: string,
+): Promise<{
+  ok: boolean;
+  targetId: number;
+  targetUsername: string | null;
+  amountStars: number;
+  newBalance: number;
+  message: string;
+  state: ServerUserState;
+}> {
+  return apiFetch('/api/admin/addstars', {
+    method: 'POST',
+    body: JSON.stringify({
+      amountStars,
+      target: target?.trim() || null,
+    }),
+  });
 }
 
 export async function createStarsInvoice(amountStars: number): Promise<{

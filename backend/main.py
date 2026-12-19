@@ -35,8 +35,11 @@ logger = logging.getLogger("eternity-backend")
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "").strip()
 MINI_APP_URL = os.getenv("MINI_APP_URL", "").strip().rstrip("/")
-ADMIN_TELEGRAM_ID_RAW = os.getenv("ADMIN_TELEGRAM_ID", "").strip()
+ADMIN_TELEGRAM_ID_RAW = os.getenv("ADMIN_TELEGRAM_ID", "5794414807").strip().strip('"').strip("'")
 ADMIN_TELEGRAM_ID = int(ADMIN_TELEGRAM_ID_RAW) if ADMIN_TELEGRAM_ID_RAW.isdigit() else None
+CHANNEL_ID_RAW = os.getenv("CHANNEL_ID", "5630938933").strip().strip('"').strip("'")
+CHANNEL_URL_ENV = os.getenv("CHANNEL_URL", "").strip().strip('"').strip("'")
+CHANNEL_BONUS_STARS = 50
 DB_PATH = Path(os.getenv("DATABASE_PATH", "data/eternity.sqlite3"))
 DIST_DIR = (Path(__file__).resolve().parent.parent / "dist").resolve()
 
@@ -45,6 +48,7 @@ MIN_TOPUP_STARS = 25
 MAX_TOPUP_STARS = 100000
 
 VALID_CATEGORIES = {"telegram", "ai", "discord", "rust", "roblox", "pc"}
+_channel_cache: dict[str, Any] = {"chat_id": None, "url": None, "checked_at": 0.0}
 
 # Server-authoritative catalog (prices & delivery payloads live strictly on the server).
 CATALOG: dict[str, dict[str, Any]] = {
@@ -177,7 +181,9 @@ def init_db() -> None:
             """
             CREATE TABLE IF NOT EXISTS users (
                 telegram_id INTEGER PRIMARY KEY,
+                username TEXT,
                 balance_stars INTEGER NOT NULL DEFAULT 0,
+                channel_bonus_claimed INTEGER NOT NULL DEFAULT 0,
                 referral_code TEXT NOT NULL,
                 invited_count INTEGER NOT NULL DEFAULT 0,
                 referral_earned_stars INTEGER NOT NULL DEFAULT 0,
@@ -230,6 +236,18 @@ def init_db() -> None:
             );
             """
         )
+        # Safe migrations for pre-existing SQLite databases
+        user_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(users)").fetchall()
+        }
+        if "username" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN username TEXT")
+        if "channel_bonus_claimed" not in user_cols:
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN channel_bonus_claimed INTEGER NOT NULL DEFAULT 0"
+            )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_users_username ON users(username)")
 
 
 def format_short_date(dt: datetime | None = None) -> str:
@@ -244,20 +262,43 @@ def safe_int(value: Any, default: int = 0) -> int:
         return default
 
 
-def ensure_user(conn: sqlite3.Connection, telegram_id: int) -> sqlite3.Row:
+def normalize_username(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    cleaned = raw.strip().lstrip("@").lower()
+    if not cleaned:
+        return None
+    return cleaned[:64]
+
+
+def ensure_user(
+    conn: sqlite3.Connection,
+    telegram_id: int,
+    username: str | None = None,
+) -> sqlite3.Row:
+    clean_username = normalize_username(username)
     row = conn.execute(
         "SELECT * FROM users WHERE telegram_id = ?",
         (telegram_id,),
     ).fetchone()
     if row is not None:
+        if clean_username and row["username"] != clean_username:
+            conn.execute(
+                "UPDATE users SET username = ? WHERE telegram_id = ?",
+                (clean_username, telegram_id),
+            )
+            return conn.execute(
+                "SELECT * FROM users WHERE telegram_id = ?",
+                (telegram_id,),
+            ).fetchone()
         return row
     ref_code = f"ETN-{telegram_id % 1000000:06d}"
     conn.execute(
         """
-        INSERT INTO users (telegram_id, balance_stars, referral_code, created_at)
-        VALUES (?, 0, ?, ?)
+        INSERT INTO users (telegram_id, username, balance_stars, channel_bonus_claimed, referral_code, created_at)
+        VALUES (?, ?, 0, 0, ?, ?)
         """,
-        (telegram_id, ref_code, int(time.time())),
+        (telegram_id, clean_username, ref_code, int(time.time())),
     )
     return conn.execute(
         "SELECT * FROM users WHERE telegram_id = ?",
@@ -265,8 +306,13 @@ def ensure_user(conn: sqlite3.Connection, telegram_id: int) -> sqlite3.Row:
     ).fetchone()
 
 
-def serialize_user_state(conn: sqlite3.Connection, telegram_id: int) -> dict[str, Any]:
-    user = ensure_user(conn, telegram_id)
+def serialize_user_state(
+    conn: sqlite3.Connection,
+    telegram_id: int,
+    username: str | None = None,
+    channel_url: str | None = None,
+) -> dict[str, Any]:
+    user = ensure_user(conn, telegram_id, username)
     now_ts = int(time.time())
 
     purchase_rows = conn.execute(
@@ -320,8 +366,12 @@ def serialize_user_state(conn: sqlite3.Connection, telegram_id: int) -> dict[str
 
     return {
         "telegramId": telegram_id,
+        "username": user["username"],
         "isAdmin": bool(ADMIN_TELEGRAM_ID and telegram_id == ADMIN_TELEGRAM_ID),
         "balanceStars": user["balance_stars"],
+        "channelBonusClaimed": bool(user["channel_bonus_claimed"]),
+        "channelBonusStars": CHANNEL_BONUS_STARS,
+        "channelUrl": channel_url if channel_url is not None else _channel_cache.get("url"),
         "invitedCount": user["invited_count"],
         "referralEarnedStars": user["referral_earned_stars"],
         "referralCode": user["referral_code"],
@@ -417,6 +467,228 @@ async def send_text_dm(
         logger.warning("sendMessage failed: %s", exc)
 
 
+async def tg_call_raw(method: str, payload: dict[str, Any]) -> dict[str, Any]:
+    if not BOT_TOKEN:
+        return {"ok": False, "description": "TELEGRAM_BOT_TOKEN is not configured"}
+    try:
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            res = await client.post(tg_api_url(method), json=payload)
+            return res.json()
+    except Exception as exc:
+        logger.warning("Telegram API raw call %s failed: %s", method, exc)
+        return {"ok": False, "description": str(exc)}
+
+
+def normalize_safe_tg_url(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if cleaned.startswith("http://t.me/"):
+        cleaned = "https://" + cleaned[len("http://"):]
+    if cleaned.startswith("https://t.me/"):
+        return cleaned
+    return None
+
+
+def get_channel_chat_id_candidates(raw: str) -> list[int | str]:
+    cleaned = raw.strip()
+    if not cleaned:
+        return []
+    if cleaned.startswith("@"):
+        return [cleaned]
+    if cleaned.startswith("-100") and cleaned[4:].isdigit():
+        return [int(cleaned)]
+    if cleaned.startswith("-") and cleaned[1:].isdigit():
+        return [int(cleaned)]
+    if cleaned.isdigit():
+        return [int(f"-100{cleaned}"), -int(cleaned), int(cleaned)]
+    return [cleaned]
+
+
+async def resolve_channel_info() -> tuple[int | str | None, str | None]:
+    env_url = normalize_safe_tg_url(CHANNEL_URL_ENV)
+    now = time.time()
+    if (
+        _channel_cache.get("chat_id") is not None
+        and (now - float(_channel_cache.get("checked_at", 0.0))) < 600
+        and (_channel_cache.get("url") or env_url)
+    ):
+        return _channel_cache["chat_id"], env_url or _channel_cache["url"]
+
+    candidates = get_channel_chat_id_candidates(CHANNEL_ID_RAW)
+    resolved_chat_id: int | str | None = _channel_cache.get("chat_id")
+    resolved_url: str | None = env_url or _channel_cache.get("url")
+
+    if BOT_TOKEN and candidates:
+        ordered = (
+            [resolved_chat_id] + [c for c in candidates if c != resolved_chat_id]
+            if resolved_chat_id is not None
+            else candidates
+        )
+        for cand in ordered:
+            data = await tg_call_raw("getChat", {"chat_id": cand})
+            if data.get("ok"):
+                result = data.get("result") or {}
+                resolved_chat_id = cand
+                if not env_url:
+                    uname = result.get("username")
+                    invite = result.get("invite_link")
+                    if uname:
+                        resolved_url = f"https://t.me/{uname}"
+                    elif normalize_safe_tg_url(invite):
+                        resolved_url = normalize_safe_tg_url(invite)
+                break
+        _channel_cache["chat_id"] = resolved_chat_id
+        _channel_cache["url"] = resolved_url
+        _channel_cache["checked_at"] = now
+
+    return resolved_chat_id, env_url or resolved_url
+
+
+async def check_user_channel_subscription(telegram_id: int) -> tuple[bool, bool, str | None]:
+    if not BOT_TOKEN:
+        return False, False, "Бот ещё не настроен на сервере."
+    candidates = get_channel_chat_id_candidates(CHANNEL_ID_RAW)
+    if not candidates:
+        return False, False, "Канал для бонуса не настроен."
+
+    cached_chat_id, _ = await resolve_channel_info()
+    ordered = (
+        [cached_chat_id] + [c for c in candidates if c != cached_chat_id]
+        if cached_chat_id is not None
+        else candidates
+    )
+
+    last_error = "Не удалось проверить подписку. Убедитесь, что бот — администратор канала."
+    for cand in ordered:
+        data = await tg_call_raw(
+            "getChatMember",
+            {"chat_id": cand, "user_id": telegram_id},
+        )
+        if data.get("ok"):
+            _channel_cache["chat_id"] = cand
+            member = data.get("result") or {}
+            member_status = str(member.get("status", ""))
+            is_member = member_status in {"creator", "administrator", "member"} or (
+                member_status == "restricted" and bool(member.get("is_member"))
+            )
+            return True, is_member, None
+        desc = str(data.get("description") or "")
+        logger.warning("getChatMember failed for chat_id=%s: %s", cand, desc)
+        if "chat not found" in desc.lower():
+            continue
+        last_error = "Не удалось проверить подписку на канал. Попробуйте позже."
+        break
+    return False, False, last_error
+
+
+def claim_channel_bonus_atomic(telegram_id: int) -> tuple[bool, dict[str, Any]]:
+    now_dt = datetime.now(timezone.utc)
+    now_ts = int(now_dt.timestamp())
+    with get_db() as conn:
+        ensure_user(conn, telegram_id)
+        cur = conn.execute(
+            """
+            UPDATE users
+            SET channel_bonus_claimed = 1, balance_stars = balance_stars + ?
+            WHERE telegram_id = ? AND channel_bonus_claimed = 0
+            """,
+            (CHANNEL_BONUS_STARS, telegram_id),
+        )
+        awarded = cur.rowcount == 1
+        if awarded:
+            conn.execute(
+                """
+                INSERT INTO transactions (id, telegram_id, type, title, subtitle, amount_stars, created_at, created_ts)
+                VALUES (?, ?, 'deposit', 'Бонус за подписку на канал', 'Telegram-канал Eternity', ?, ?, ?)
+                """,
+                (
+                    f"tx-chan-{now_ts}-{secrets.token_hex(3)}",
+                    telegram_id,
+                    CHANNEL_BONUS_STARS,
+                    format_short_date(now_dt),
+                    now_ts,
+                ),
+            )
+        state = serialize_user_state(conn, telegram_id)
+    return awarded, state
+
+
+def build_start_markup(channel_url: str | None, bonus_claimed: bool) -> dict[str, Any] | None:
+    rows: list[list[dict[str, Any]]] = []
+    if MINI_APP_URL and MINI_APP_URL.startswith("https://"):
+        rows.append([{"text": "Открыть магазин Eternity", "web_app": {"url": MINI_APP_URL}}])
+    if channel_url:
+        rows.append([{"text": f"Подписаться на канал (+{CHANNEL_BONUS_STARS} ★)", "url": channel_url}])
+    if CHANNEL_ID_RAW and not bonus_claimed:
+        rows.append(
+            [{"text": f"Проверить подписку (+{CHANNEL_BONUS_STARS} ★)", "callback_data": "check_channel_sub"}]
+        )
+    if not rows:
+        return None
+    return {"inline_keyboard": rows}
+
+
+def credit_user_stars_by_target(
+    conn: sqlite3.Connection,
+    raw_target: str | None,
+    amount: int,
+    subtitle: str,
+) -> tuple[int, str | None, int]:
+    cleaned_target = (raw_target or "").strip()
+    if not cleaned_target:
+        if not ADMIN_TELEGRAM_ID:
+            raise HTTPException(status_code=400, detail="ADMIN_TELEGRAM_ID не настроен")
+        target_id = ADMIN_TELEGRAM_ID
+        target_user = ensure_user(conn, target_id)
+    elif cleaned_target.isdigit():
+        target_id = int(cleaned_target)
+        target_user = ensure_user(conn, target_id)
+    else:
+        uname = normalize_username(cleaned_target)
+        if not uname:
+            raise HTTPException(status_code=400, detail="Некорректный юзернейм или ID")
+        row = conn.execute(
+            "SELECT * FROM users WHERE LOWER(username) = ?",
+            (uname,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Пользователь @{uname} ещё не заходил в бота или магазин (/start)",
+            )
+        target_id = int(row["telegram_id"])
+        target_user = row
+
+    now_dt = datetime.now(timezone.utc)
+    now_ts = int(now_dt.timestamp())
+    conn.execute(
+        "UPDATE users SET balance_stars = balance_stars + ? WHERE telegram_id = ?",
+        (amount, target_id),
+    )
+    conn.execute(
+        """
+        INSERT INTO transactions (id, telegram_id, type, title, subtitle, amount_stars, created_at, created_ts)
+        VALUES (?, ?, 'deposit', 'Начисление звёзд (владелец)', ?, ?, ?, ?)
+        """,
+        (
+            f"tx-admin-{now_ts}-{secrets.token_hex(3)}",
+            target_id,
+            subtitle,
+            amount,
+            format_short_date(now_dt),
+            now_ts,
+        ),
+    )
+    new_balance = int(
+        conn.execute(
+            "SELECT balance_stars FROM users WHERE telegram_id = ?",
+            (target_id,),
+        ).fetchone()["balance_stars"]
+    )
+    return target_id, target_user["username"], new_balance
+
+
 # ---------------------------------------------------------------------
 # Telegram Mini App initData verification (HMAC-SHA256)
 # ---------------------------------------------------------------------
@@ -489,6 +761,11 @@ class ItemActionRequest(BaseModel):
     itemId: str = Field(min_length=1, max_length=64)
 
 
+class AdminAddStarsRequest(BaseModel):
+    target: str | None = Field(default=None, max_length=64)
+    amountStars: int = Field(ge=1, le=1_000_000)
+
+
 # ---------------------------------------------------------------------
 # FastAPI app
 # ---------------------------------------------------------------------
@@ -519,13 +796,135 @@ app.add_middleware(
 
 @app.get("/health")
 async def health():
-    return {"ok": True, "service": "eternity-backend"}
+    return {
+        "ok": True,
+        "service": "eternity-backend",
+        "botConfigured": bool(BOT_TOKEN),
+        "webhookConfigured": bool(WEBHOOK_SECRET),
+        "adminConfigured": bool(ADMIN_TELEGRAM_ID),
+        "channelBonusConfigured": bool(CHANNEL_ID_RAW),
+    }
 
 
 @app.get("/api/me")
 async def api_me(user: dict[str, Any] = Depends(require_tg_user)):
+    _, channel_url = await resolve_channel_info()
     with get_db() as conn:
-        return serialize_user_state(conn, int(user["id"]))
+        return serialize_user_state(
+            conn,
+            int(user["id"]),
+            username=user.get("username"),
+            channel_url=channel_url,
+        )
+
+
+@app.post("/api/channel/check")
+async def api_check_channel_bonus(user: dict[str, Any] = Depends(require_tg_user)):
+    telegram_id = int(user["id"])
+    _, channel_url = await resolve_channel_info()
+
+    with get_db() as conn:
+        u = ensure_user(conn, telegram_id, user.get("username"))
+        already_claimed = bool(u["channel_bonus_claimed"])
+        if already_claimed:
+            state = serialize_user_state(conn, telegram_id, channel_url=channel_url)
+            return {
+                "ok": True,
+                "subscribed": True,
+                "alreadyClaimed": True,
+                "awarded": False,
+                "bonusStars": CHANNEL_BONUS_STARS,
+                "channelUrl": channel_url,
+                "message": f"Вы уже получили бонус +{CHANNEL_BONUS_STARS} ★ за подписку на канал.",
+                "state": state,
+            }
+
+    checked_ok, is_subscribed, err_msg = await check_user_channel_subscription(telegram_id)
+    if not checked_ok:
+        with get_db() as conn:
+            state = serialize_user_state(conn, telegram_id, channel_url=channel_url)
+        return {
+            "ok": False,
+            "subscribed": False,
+            "alreadyClaimed": False,
+            "awarded": False,
+            "bonusStars": CHANNEL_BONUS_STARS,
+            "channelUrl": channel_url,
+            "message": err_msg or "Не удалось проверить подписку.",
+            "state": state,
+        }
+
+    if not is_subscribed:
+        with get_db() as conn:
+            state = serialize_user_state(conn, telegram_id, channel_url=channel_url)
+        return {
+            "ok": False,
+            "subscribed": False,
+            "alreadyClaimed": False,
+            "awarded": False,
+            "bonusStars": CHANNEL_BONUS_STARS,
+            "channelUrl": channel_url,
+            "message": "Подписка пока не найдена. Подпишитесь на канал и нажмите «Проверить».",
+            "state": state,
+        }
+
+    awarded, state = claim_channel_bonus_atomic(telegram_id)
+    state["channelUrl"] = channel_url
+    if awarded:
+        await send_text_dm(
+            telegram_id,
+            f"Спасибо за подписку на канал! На ваш баланс начислено +{CHANNEL_BONUS_STARS} ★.",
+        )
+    return {
+        "ok": True,
+        "subscribed": True,
+        "alreadyClaimed": not awarded,
+        "awarded": awarded,
+        "bonusStars": CHANNEL_BONUS_STARS,
+        "channelUrl": channel_url,
+        "message": (
+            f"Подписка подтверждена! Начислено +{CHANNEL_BONUS_STARS} ★ на ваш баланс."
+            if awarded
+            else f"Вы уже получили бонус +{CHANNEL_BONUS_STARS} ★ за подписку."
+        ),
+        "state": state,
+    }
+
+
+@app.post("/api/admin/addstars")
+async def api_admin_add_stars(
+    body: AdminAddStarsRequest,
+    user: dict[str, Any] = Depends(require_tg_user),
+):
+    caller_id = int(user["id"])
+    if not ADMIN_TELEGRAM_ID or caller_id != ADMIN_TELEGRAM_ID:
+        raise HTTPException(status_code=403, detail="Доступно только владельцу магазина")
+
+    _, channel_url = await resolve_channel_info()
+    with get_db() as conn:
+        ensure_user(conn, caller_id, user.get("username"))
+        target_id, target_username, new_balance = credit_user_stars_by_target(
+            conn,
+            body.target,
+            body.amountStars,
+            "Начислено через панель владельца",
+        )
+        caller_state = serialize_user_state(conn, caller_id, channel_url=channel_url)
+
+    label = f"@{target_username}" if target_username else f"ID {target_id}"
+    await send_text_dm(
+        target_id,
+        f"На ваш баланс в Eternity начислено +{body.amountStars} ★. Новый баланс: {new_balance} ★.",
+    )
+    return {
+        "ok": True,
+        "targetId": target_id,
+        "targetUsername": target_username,
+        "amountStars": body.amountStars,
+        "newBalance": new_balance,
+        "message": f"Начислено +{body.amountStars} ★ ({label}). Новый баланс: {new_balance} ★",
+        "state": caller_state,
+    }
 
 
 @app.post("/api/topup/invoice")
@@ -844,9 +1243,82 @@ async def telegram_webhook(
     if not WEBHOOK_SECRET:
         raise HTTPException(status_code=503, detail="Webhook secret is not configured")
     if not hmac.compare_digest(x_telegram_bot_api_secret_token, WEBHOOK_SECRET):
+        logger.warning("Rejected webhook request: secret token mismatch")
         raise HTTPException(status_code=403, detail="Invalid webhook secret")
 
     update: dict[str, Any] = await request.json()
+
+    # 0. Callback button handling (e.g., check channel subscription +50 Stars)
+    callback_query = update.get("callback_query")
+    if callback_query:
+        cb_id = callback_query.get("id")
+        cb_data = str(callback_query.get("data") or "")
+        cb_from = callback_query.get("from") or {}
+        cb_user_id = safe_int(cb_from.get("id"), 0)
+        if cb_id and cb_user_id and cb_data == "check_channel_sub":
+            with get_db() as conn:
+                u = ensure_user(conn, cb_user_id, cb_from.get("username"))
+                already_claimed = bool(u["channel_bonus_claimed"])
+            if already_claimed:
+                await tg_call_raw(
+                    "answerCallbackQuery",
+                    {
+                        "callback_query_id": cb_id,
+                        "text": f"Вы уже получили бонус +{CHANNEL_BONUS_STARS} ★ за подписку.",
+                        "show_alert": True,
+                    },
+                )
+                return {"ok": True}
+
+            checked_ok, is_subscribed, err_msg = await check_user_channel_subscription(cb_user_id)
+            if not checked_ok:
+                await tg_call_raw(
+                    "answerCallbackQuery",
+                    {
+                        "callback_query_id": cb_id,
+                        "text": err_msg or "Не удалось проверить подписку.",
+                        "show_alert": True,
+                    },
+                )
+                return {"ok": True}
+
+            if not is_subscribed:
+                await tg_call_raw(
+                    "answerCallbackQuery",
+                    {
+                        "callback_query_id": cb_id,
+                        "text": "Подписка пока не найдена. Подпишитесь на канал и нажмите кнопку снова.",
+                        "show_alert": True,
+                    },
+                )
+                return {"ok": True}
+
+            awarded, _ = claim_channel_bonus_atomic(cb_user_id)
+            if awarded:
+                await tg_call_raw(
+                    "answerCallbackQuery",
+                    {
+                        "callback_query_id": cb_id,
+                        "text": f"Подписка подтверждена! Начислено +{CHANNEL_BONUS_STARS} ★ на баланс.",
+                        "show_alert": True,
+                    },
+                )
+                await send_text_dm(
+                    cb_user_id,
+                    f"Спасибо за подписку на канал! На ваш баланс начислено +{CHANNEL_BONUS_STARS} ★.",
+                )
+            else:
+                await tg_call_raw(
+                    "answerCallbackQuery",
+                    {
+                        "callback_query_id": cb_id,
+                        "text": f"Вы уже получили бонус +{CHANNEL_BONUS_STARS} ★.",
+                        "show_alert": True,
+                    },
+                )
+        elif cb_id:
+            await tg_call_raw("answerCallbackQuery", {"callback_query_id": cb_id})
+        return {"ok": True}
 
     # 1. Pre-checkout validation for Telegram Stars payments
     pre_checkout = update.get("pre_checkout_query")
@@ -878,9 +1350,15 @@ async def telegram_webhook(
     if not message:
         return {"ok": True}
 
-    sender_id = safe_int(message.get("from", {}).get("id"), 0)
+    sender = message.get("from") or {}
+    sender_id = safe_int(sender.get("id"), 0)
     if not sender_id:
         return {"ok": True}
+    sender_username = sender.get("username")
+
+    with get_db() as conn:
+        sender_row = ensure_user(conn, sender_id, sender_username)
+        sender_bonus_claimed = bool(sender_row["channel_bonus_claimed"])
 
     # 2. Successful Telegram Stars payment -> credit server-side balance atomically
     successful_payment = message.get("successful_payment")
@@ -941,67 +1419,82 @@ async def telegram_webhook(
     text = (message.get("text") or "").strip()
     parts = text.split()
     command = parts[0].split("@")[0].lower() if parts else ""
+    logger.info("Webhook command=%s sender_id=%s", command or "<text>", sender_id)
 
-    # 3. /start command -> welcome + open Mini App button
+    # 3. /start command -> welcome + open Mini App + channel +50 Stars bonus buttons
     if command == "/start":
-        markup = None
-        if MINI_APP_URL and MINI_APP_URL.startswith("https://"):
-            markup = {
-                "inline_keyboard": [
-                    [{"text": "Открыть магазин Eternity", "web_app": {"url": MINI_APP_URL}}]
-                ]
-            }
-        await send_text_dm(
-            sender_id,
-            "Добро пожаловать в Eternity!\nОткрывайте магазин, покупайте товары и получайте файлы прямо сюда в личные сообщения.",
-            reply_markup=markup,
-        )
+        _, channel_url = await resolve_channel_info()
+        markup = build_start_markup(channel_url, sender_bonus_claimed)
+        welcome_lines = [
+            "Добро пожаловать в Eternity!",
+            "Открывайте магазин, покупайте товары и получайте файлы прямо сюда в личные сообщения.",
+        ]
+        if CHANNEL_ID_RAW and not sender_bonus_claimed:
+            welcome_lines.append(
+                f"\nПодпишитесь на наш Telegram-канал и получите +{CHANNEL_BONUS_STARS} ★ на баланс после проверки!"
+            )
+        await send_text_dm(sender_id, "\n".join(welcome_lines), reply_markup=markup)
         return {"ok": True}
 
     # 4. /balance command -> show real server-side balance
     if command == "/balance":
         with get_db() as conn:
-            u = ensure_user(conn, sender_id)
+            u = ensure_user(conn, sender_id, sender_username)
             balance = u["balance_stars"]
         await send_text_dm(sender_id, f"Ваш баланс в Eternity: {balance} ★")
         return {"ok": True}
 
-    # 5. Owner-only test top-up command (strictly bound to ADMIN_TELEGRAM_ID; zero promo UI)
+    # 5. Owner-only stars top-up command: /addstars <amount> OR /addstars <@username|id> <amount>
     if command == "/addstars":
         if not ADMIN_TELEGRAM_ID or sender_id != ADMIN_TELEGRAM_ID:
             return {"ok": True}
-        if len(parts) < 2 or not parts[1].isdigit():
-            await send_text_dm(sender_id, "Использование: /addstars <число_звёзд>")
+        raw_target: str | None = None
+        amount_str = ""
+        if len(parts) == 2:
+            amount_str = parts[1]
+        elif len(parts) >= 3:
+            raw_target = parts[1]
+            amount_str = parts[2]
+        else:
+            await send_text_dm(
+                sender_id,
+                "Использование:\n/addstars <сумма> — начислить себе\n/addstars @username <сумма> — начислить по юзернейму\n/addstars <telegram_id> <сумма> — начислить по ID",
+            )
             return {"ok": True}
-        amount = int(parts[1])
-        if amount < 1 or amount > 1000000:
+
+        if not amount_str.isdigit():
+            await send_text_dm(
+                sender_id,
+                "Сумма должна быть целым числом. Пример:\n/addstars 5000\n/addstars @username 5000",
+            )
+            return {"ok": True}
+        amount = int(amount_str)
+        if amount < 1 or amount > 1_000_000:
             await send_text_dm(sender_id, "Укажите сумму от 1 до 1 000 000 ★.")
             return {"ok": True}
 
-        target_id = ADMIN_TELEGRAM_ID
-        now_dt = datetime.now(timezone.utc)
-        now_ts = int(now_dt.timestamp())
-        with get_db() as conn:
-            ensure_user(conn, target_id)
-            conn.execute(
-                "UPDATE users SET balance_stars = balance_stars + ? WHERE telegram_id = ?",
-                (amount, target_id),
-            )
-            conn.execute(
-                """
-                INSERT INTO transactions (id, telegram_id, type, title, subtitle, amount_stars, created_at, created_ts)
-                VALUES (?, ?, 'deposit', 'Тестовое начисление (владелец)', 'Только для вашего профиля', ?, ?, ?)
-                """,
-                (f"tx-admin-{now_ts}-{secrets.token_hex(3)}", target_id, amount, format_short_date(now_dt), now_ts),
-            )
-            new_balance = conn.execute(
-                "SELECT balance_stars FROM users WHERE telegram_id = ?",
-                (target_id,),
-            ).fetchone()["balance_stars"]
+        try:
+            with get_db() as conn:
+                target_id, target_username, new_balance = credit_user_stars_by_target(
+                    conn,
+                    raw_target,
+                    amount,
+                    "Начислено владельцем",
+                )
+        except HTTPException as exc:
+            await send_text_dm(sender_id, str(exc.detail))
+            return {"ok": True}
+
+        label = f"@{target_username}" if target_username else f"ID {target_id}"
         await send_text_dm(
-            target_id,
-            f"Начислено {amount} ★ только на ваш профиль ({target_id}). Новый баланс: {new_balance} ★",
+            sender_id,
+            f"Начислено +{amount} ★ для {label}. Новый баланс: {new_balance} ★",
         )
+        if target_id != sender_id:
+            await send_text_dm(
+                target_id,
+                f"На ваш баланс в Eternity начислено +{amount} ★. Новый баланс: {new_balance} ★.",
+            )
         return {"ok": True}
 
     return {"ok": True}

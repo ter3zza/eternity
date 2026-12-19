@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, MessageCircle, RotateCcw } from 'lucide-react';
 import { BottomNav } from './components/BottomNav';
+import { ChannelBonusCard } from './components/ChannelBonusCard';
 import { DeliveryModal } from './components/DeliveryModal';
 import { HeroBanner } from './components/HeroBanner';
 import { ProductCard } from './components/ProductCard';
@@ -55,7 +56,9 @@ import {
 } from './utils/telegram';
 import {
   type ServerUserState,
+  adminAddStars,
   buyWithServerBalance,
+  checkChannelSubscription,
   claimServerUltraGift,
   createStarsInvoice,
   fetchServerProfile,
@@ -153,23 +156,43 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const inFlightOrderRef = useRef(false);
-
-  const mergeServerState = (prev: UserProfileState, server: ServerUserState): UserProfileState => ({
-    ...prev,
-    balanceStars: server.balanceStars,
-    invitedCount: server.invitedCount,
-    referralEarnedStars: server.referralEarnedStars,
-    referralCode: server.referralCode,
-    purchasedIds: server.purchasedIds,
-    foreverItemIds: server.foreverItemIds,
-    activeSubscription: server.activeSubscription,
-    transactions: server.transactions,
+  const [serverMeta, setServerMeta] = useState<{
+    isAdmin: boolean;
+    channelBonusClaimed: boolean;
+    channelBonusStars: number;
+    channelUrl: string | null;
+  }>({
+    isAdmin: false,
+    channelBonusClaimed: false,
+    channelBonusStars: 50,
+    channelUrl: null,
   });
+  const [checkingChannelBonus, setCheckingChannelBonus] = useState(false);
+
+  const applyServerState = (server: ServerUserState) => {
+    setProfile((prev) => ({
+      ...prev,
+      balanceStars: server.balanceStars,
+      invitedCount: server.invitedCount,
+      referralEarnedStars: server.referralEarnedStars,
+      referralCode: server.referralCode,
+      purchasedIds: server.purchasedIds,
+      foreverItemIds: server.foreverItemIds,
+      activeSubscription: server.activeSubscription,
+      transactions: server.transactions,
+    }));
+    setServerMeta({
+      isAdmin: Boolean(server.isAdmin),
+      channelBonusClaimed: Boolean(server.channelBonusClaimed),
+      channelBonusStars: server.channelBonusStars ?? 50,
+      channelUrl: server.channelUrl ?? null,
+    });
+  };
 
   const refreshServerProfile = async () => {
     if (!isBackendEnabled()) return;
     const server = await fetchServerProfile();
-    setProfile((prev) => mergeServerState(prev, server));
+    applyServerState(server);
   };
 
   useEffect(() => {
@@ -186,9 +209,7 @@ export default function App() {
     }
     if (isBackendEnabled()) {
       void fetchServerProfile()
-        .then((server) => {
-          setProfile((prev) => mergeServerState(prev, server));
-        })
+        .then(applyServerState)
         .catch(() => {
           // Keep last cached state if server is cold-starting on Render free tier.
         });
@@ -196,9 +217,7 @@ export default function App() {
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible' && isBackendEnabled()) {
         void fetchServerProfile()
-          .then((server) => {
-            setProfile((prev) => mergeServerState(prev, server));
-          })
+          .then(applyServerState)
           .catch(() => {});
       }
     };
@@ -349,7 +368,7 @@ export default function App() {
         void buyWithServerBalance({ itemId: item.id, selectedCategories: [] })
           .then(({ state, dmSent }) => {
             triggerHaptic('light');
-            setProfile((prev) => mergeServerState(prev, state));
+            applyServerState(state);
             setSelectedItem(null);
             setDeliveryItem(item);
             showToast(
@@ -404,7 +423,7 @@ export default function App() {
       })
         .then(({ state, dmSent }) => {
           triggerHaptic('light');
-          setProfile((prev) => mergeServerState(prev, state));
+          applyServerState(state);
           setSelectedItem(null);
           if (item.subscription) {
             showToast(
@@ -467,7 +486,7 @@ export default function App() {
       void claimServerUltraGift(item.id)
         .then(({ state, dmSent }) => {
           triggerHaptic('light');
-          setProfile((prev) => mergeServerState(prev, state));
+          applyServerState(state);
           setSelectedItem(null);
           if (item.delivery) {
             setDeliveryItem(item);
@@ -526,6 +545,42 @@ export default function App() {
     }
   };
 
+  const handleCheckChannelBonus = async () => {
+    if (!isBackendEnabled()) {
+      showToast('Проверка подписки на канал работает внутри Telegram-бота');
+      return;
+    }
+    if (checkingChannelBonus) return;
+    setCheckingChannelBonus(true);
+    try {
+      const res = await checkChannelSubscription();
+      applyServerState(res.state);
+      if (res.awarded) {
+        triggerHaptic('light');
+      }
+      showToast(res.message);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Ошибка проверки подписки');
+    } finally {
+      setCheckingChannelBonus(false);
+    }
+  };
+
+  const handleAdminAddStars = async (amountStars: number, target?: string) => {
+    if (!isBackendEnabled()) {
+      showToast('Начисление работает только внутри Telegram-бота');
+      return;
+    }
+    try {
+      const res = await adminAddStars(amountStars, target);
+      applyServerState(res.state);
+      triggerHaptic('light');
+      showToast(res.message);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Не удалось начислить звёзды');
+    }
+  };
+
   const isProfileTab = activeTab === 'profile';
 
   const activeTabMeta = useMemo(
@@ -580,6 +635,13 @@ export default function App() {
               onOpenDelivery={(item) => setDeliveryItem(item)}
               onOpenSubscriptions={() => handleSelectTab('subscriptions')}
               onCopySuccess={showToast}
+              channelUrl={serverMeta.channelUrl}
+              channelBonusStars={serverMeta.channelBonusStars}
+              channelBonusClaimed={serverMeta.channelBonusClaimed}
+              checkingChannelBonus={checkingChannelBonus}
+              onCheckChannelBonus={() => void handleCheckChannelBonus()}
+              isAdmin={serverMeta.isAdmin}
+              onAdminAddStars={handleAdminAddStars}
             />
           ) : (
             <>
@@ -589,6 +651,20 @@ export default function App() {
                 onSelectCategory={handleSelectCategory}
                 hideCategories={activeTab === 'subscriptions'}
               />
+
+              {activeTab === 'products' && !serverMeta.channelBonusClaimed && (
+                <div className="mt-3.5">
+                  <ChannelBonusCard
+                    compact
+                    channelUrl={serverMeta.channelUrl}
+                    bonusStars={serverMeta.channelBonusStars}
+                    claimed={serverMeta.channelBonusClaimed}
+                    checking={checkingChannelBonus}
+                    onCheck={() => void handleCheckChannelBonus()}
+                    onNotify={showToast}
+                  />
+                </div>
+              )}
 
               <section className="mt-5" aria-labelledby="active-section-heading">
                 <div className="flex items-end justify-between gap-3 mb-3">
