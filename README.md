@@ -1,11 +1,20 @@
-<div align="center">
+# Eternity — Telegram Mini App магазин цифровых товаров
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Адаптивная витрина **Eternity** с оплатой в **Telegram Stars (★)** и криптовалюте (**USDT, GRAM, TON**), настройками валюты эквивалента, реферальной системой, прямым переходом в ЛС поддержки `@eternity_support_hub` и поддержкой Telegram WebApp API.
 
-  <h1>Built with AI Studio</h2>
+## Как добавить товар за 10 секунд
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+Откройте `src/data/items.ts` и добавьте объект в массив `ITEMS` (внутри уже оставлен готовый закомментированный шаблон). Цены указываются в звёздах (`priceStars`), а эквиваленты в USDT, GRAM и TON считаются автоматически.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Настройки валюты, курсов и поддержки
 
-</div>
+В `src/data/items.ts` (`STORE_CONFIG`) можно задать:
+- `usdtPerStar`, `gramPerStar`, `tonPerStar` — ориентировочные курсы относительно `1 ★`.
+- `referralPercent` — процент начислений с пополнений приглашённых друзей.
+- `botUsername` и `supportUsername` (`@eternity_support_hub`) — ссылки на бота и ЛС поддержки.
+
+## Хостинг на Render (и чтобы сервис не засыпал)
+
+1. Сейчас проект работает как статический сайт (`npm run build` → папка `dist/`). На **Render** его можно разместить бесплатно как **Static Site** — он **не засыпает** вообще и открывается мгновенно (cron job не нужен).
+2. Когда подключите Python/Node-бота с базой данных (PostgreSQL / SQLite) для реального хранения балансов пользователей на сервере, размещайте бота как **Web Service** на Render с простым эндпоинтом `/health`, возвращающим `200 OK`, и настройте внешний cron job (например, `cron-job.org`) с запросом раз в 10–14 минут.
+3. Укажите выданный HTTPS-URL мини-приложения в `@BotFather`.

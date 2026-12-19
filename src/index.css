@@ -1,0 +1,269 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* =====================================================================
+ * ДИНАМИЧЕСКИЕ АКЦЕНТНЫЕ ЦВЕТА (переключаются в Настройках профиля)
+ * data-accent="blue" | "red" | "green" | "mono" | "violet"
+ * ===================================================================== */
+:root,
+:root[data-accent="violet"] {
+  --accent: #6d4aff;
+  --accent-hover: #5a38ea;
+  --accent-on: #ffffff;
+  --accent-ink: #5b38e5;
+  --accent-soft: rgba(109, 74, 255, 0.1);
+  --accent-soft-hover: rgba(109, 74, 255, 0.17);
+  --accent-border: rgba(109, 74, 255, 0.42);
+  --accent-ring: #8b5cf6;
+  --accent-glow: rgba(109, 74, 255, 0.28);
+}
+
+:root.dark,
+:root.dark[data-accent="violet"] {
+  --accent: #7455ff;
+  --accent-hover: #856bff;
+  --accent-on: #ffffff;
+  --accent-ink: #a78bfa;
+  --accent-soft: rgba(139, 92, 246, 0.18);
+  --accent-soft-hover: rgba(139, 92, 246, 0.26);
+  --accent-border: rgba(167, 139, 250, 0.45);
+  --accent-ring: #a78bfa;
+  --accent-glow: rgba(116, 85, 255, 0.34);
+}
+
+:root[data-accent="blue"] {
+  --accent: #1682b7;
+  --accent-hover: #1372a1;
+  --accent-on: #ffffff;
+  --accent-ink: #106b97;
+  --accent-soft: rgba(22, 130, 183, 0.11);
+  --accent-soft-hover: rgba(22, 130, 183, 0.18);
+  --accent-border: rgba(22, 130, 183, 0.42);
+  --accent-ring: #229ed9;
+  --accent-glow: rgba(22, 130, 183, 0.28);
+}
+
+:root.dark[data-accent="blue"] {
+  --accent: #1682b7;
+  --accent-hover: #1c92cc;
+  --accent-on: #ffffff;
+  --accent-ink: #67c2ee;
+  --accent-soft: rgba(34, 158, 217, 0.18);
+  --accent-soft-hover: rgba(34, 158, 217, 0.26);
+  --accent-border: rgba(103, 194, 238, 0.45);
+  --accent-ring: #38bdf8;
+  --accent-glow: rgba(22, 130, 183, 0.34);
+}
+
+:root[data-accent="red"] {
+  --accent: #c82e42;
+  --accent-hover: #ae2537;
+  --accent-on: #ffffff;
+  --accent-ink: #b32538;
+  --accent-soft: rgba(200, 46, 66, 0.1);
+  --accent-soft-hover: rgba(200, 46, 66, 0.17);
+  --accent-border: rgba(200, 46, 66, 0.42);
+  --accent-ring: #e11d48;
+  --accent-glow: rgba(200, 46, 66, 0.28);
+}
+
+:root.dark[data-accent="red"] {
+  --accent: #d9384d;
+  --accent-hover: #e5485c;
+  --accent-on: #ffffff;
+  --accent-ink: #fb7185;
+  --accent-soft: rgba(244, 63, 94, 0.16);
+  --accent-soft-hover: rgba(244, 63, 94, 0.24);
+  --accent-border: rgba(251, 113, 133, 0.45);
+  --accent-ring: #fb7185;
+  --accent-glow: rgba(217, 56, 77, 0.32);
+}
+
+:root[data-accent="green"] {
+  --accent: #0f8a5f;
+  --accent-hover: #0c744f;
+  --accent-on: #ffffff;
+  --accent-ink: #0c744f;
+  --accent-soft: rgba(15, 138, 95, 0.1);
+  --accent-soft-hover: rgba(15, 138, 95, 0.17);
+  --accent-border: rgba(15, 138, 95, 0.42);
+  --accent-ring: #10b981;
+  --accent-glow: rgba(15, 138, 95, 0.26);
+}
+
+:root.dark[data-accent="green"] {
+  --accent: #108f63;
+  --accent-hover: #14a573;
+  --accent-on: #ffffff;
+  --accent-ink: #4ade80;
+  --accent-soft: rgba(34, 197, 94, 0.15);
+  --accent-soft-hover: rgba(34, 197, 94, 0.23);
+  --accent-border: rgba(74, 222, 128, 0.42);
+  --accent-ring: #34d399;
+  --accent-glow: rgba(16, 143, 99, 0.32);
+}
+
+:root[data-accent="mono"] {
+  --accent: #111827;
+  --accent-hover: #1f2937;
+  --accent-on: #ffffff;
+  --accent-ink: #111827;
+  --accent-soft: rgba(17, 24, 39, 0.08);
+  --accent-soft-hover: rgba(17, 24, 39, 0.14);
+  --accent-border: rgba(17, 24, 39, 0.35);
+  --accent-ring: #475569;
+  --accent-glow: rgba(15, 23, 42, 0.22);
+}
+
+:root.dark[data-accent="mono"] {
+  --accent: #f1f5f9;
+  --accent-hover: #ffffff;
+  --accent-on: #07090d;
+  --accent-ink: #f1f5f9;
+  --accent-soft: rgba(241, 245, 249, 0.13);
+  --accent-soft-hover: rgba(241, 245, 249, 0.2);
+  --accent-border: rgba(241, 245, 249, 0.42);
+  --accent-ring: #e2e8f0;
+  --accent-glow: rgba(255, 255, 255, 0.16);
+}
+
+@theme {
+  --font-sans: "Manrope", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-on: var(--accent-on);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-soft-hover: var(--accent-soft-hover);
+  --color-accent-border: var(--accent-border);
+  --color-accent-ring: var(--accent-ring);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    overflow-x: clip;
+    overscroll-behavior-y: contain;
+  }
+
+  button,
+  a {
+    touch-action: manipulation;
+  }
+}
+
+.shadow-accent {
+  box-shadow: 0 6px 20px var(--accent-glow);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.pb-main-safe {
+  padding-bottom: calc(7rem + env(safe-area-inset-bottom));
+}
+
+.bottom-nav-offset {
+  bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.toast-offset {
+  bottom: calc(4.85rem + env(safe-area-inset-bottom));
+}
+
+.mask-radial-dark {
+  -webkit-mask-image: radial-gradient(circle at center, #000 40%, rgba(0, 0, 0, 0.85) 48%, transparent 66%);
+  mask-image: radial-gradient(circle at center, #000 40%, rgba(0, 0, 0, 0.85) 48%, transparent 66%);
+}
+
+@keyframes sheet-up {
+  from {
+    opacity: 0;
+    transform: translateY(32px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes modal-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes toast-pop {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+@keyframes card-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-sheet-up {
+  animation: sheet-up 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-modal-fade {
+  animation: modal-fade 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-toast-pop {
+  animation: toast-pop 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-card-reveal {
+  animation: card-reveal 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-sheet-up,
+  .animate-modal-fade,
+  .animate-toast-pop,
+  .animate-card-reveal {
+    animation: none;
+  }
+
+  html {
+    scroll-behavior: auto;
+  }
+}

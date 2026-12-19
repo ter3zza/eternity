@@ -1,0 +1,6 @@
+{
+  "name": "ByteMarket",
+  "description": "Скрипты, мануалы, сборки и полезный софт. Мгновенная выдача в формате Telegram Mini App.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
