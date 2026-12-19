@@ -14,7 +14,6 @@ import {
   MessageCircle,
   Settings,
   Share2,
-  ShieldCheck,
   Users,
   Wallet,
 } from 'lucide-react';
@@ -49,8 +48,6 @@ interface ProfileViewProps {
   channelBonusClaimed?: boolean;
   checkingChannelBonus?: boolean;
   onCheckChannelBonus?: () => void;
-  isAdmin?: boolean;
-  onAdminAddStars?: (amountStars: number, target?: string) => Promise<void>;
 }
 
 const SUPPORT_TOPICS = Object.entries(SUPPORT_TOPIC_LABELS) as Array<
@@ -72,8 +69,6 @@ export function ProfileView({
   channelBonusClaimed = false,
   checkingChannelBonus = false,
   onCheckChannelBonus,
-  isAdmin = false,
-  onAdminAddStars,
 }: ProfileViewProps) {
   const user = getTelegramDisplayUser();
   const referralUrl = buildReferralLink(STORE_CONFIG.botUsername, profile.referralCode);
@@ -86,25 +81,6 @@ export function ProfileView({
   const [openFaqId, setOpenFaqId] = useState<string | null>(PROFILE_FAQ[0]?.id ?? null);
   const [ticketTopic, setTicketTopic] = useState<SupportTopic>('payment');
   const [ticketMessage, setTicketMessage] = useState('');
-  const [adminTarget, setAdminTarget] = useState('');
-  const [adminAmount, setAdminAmount] = useState('5000');
-  const [adminBusy, setAdminBusy] = useState(false);
-
-  const handleAdminSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!onAdminAddStars || adminBusy) return;
-    const parsed = Number.parseInt(adminAmount.replace(/\s+/g, ''), 10);
-    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 1_000_000) {
-      onCopySuccess('Укажите сумму от 1 до 1 000 000 ★');
-      return;
-    }
-    setAdminBusy(true);
-    try {
-      await onAdminAddStars(parsed, adminTarget.trim() || undefined);
-    } finally {
-      setAdminBusy(false);
-    }
-  };
 
   const supportDirectUrl = buildSupportDirectUrl(
     STORE_CONFIG.supportUsername,
@@ -225,51 +201,6 @@ export function ProfileView({
             </span>
           </div>
         </div>
-
-        {/* Owner-only stars grant panel (strictly gated by server-verified ADMIN_TELEGRAM_ID) */}
-        {isAdmin && onAdminAddStars && (
-          <form
-            onSubmit={handleAdminSubmit}
-            data-testid="admin-addstars-panel"
-            className="rounded-2xl bg-white dark:bg-[#10141C] border border-accent/35 shadow-[0_2px_12px_rgba(15,23,42,0.04)] dark:shadow-[0_6px_22px_rgba(0,0,0,0.34)] p-4 space-y-2.5"
-          >
-            <h2 className="text-[15px] font-extrabold tracking-[-0.02em] text-[#0F172A] dark:text-[#F8FAFC] inline-flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-accent-ink shrink-0" aria-hidden="true" />
-              <span>Начисление звёзд (владелец)</span>
-            </h2>
-            <p className="text-[12px] text-[#64748B] dark:text-[#94A3B8]">
-              Оставьте поле пустым, чтобы начислить себе, или введите @username / Telegram ID.
-            </p>
-            <div className="grid grid-cols-1 gap-2">
-              <input
-                type="text"
-                value={adminTarget}
-                onChange={(e) => setAdminTarget(e.target.value)}
-                placeholder="Себе (пусто) или @username / ID"
-                className="w-full h-10 px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#07090D] border border-slate-900/[0.08] dark:border-white/[0.1] text-[14px] text-[#0F172A] dark:text-[#F1F5F9] placeholder:text-[#64748B] focus:outline-none focus:ring-2 focus:ring-accent-ring"
-              />
-              <div className="flex gap-2">
-                <input
-                  type="number"
-                  min={1}
-                  max={1000000}
-                  step={1}
-                  value={adminAmount}
-                  onChange={(e) => setAdminAmount(e.target.value)}
-                  placeholder="Сумма звёзд"
-                  className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-[#F4F6F9] dark:bg-[#07090D] border border-slate-900/[0.08] dark:border-white/[0.1] font-mono text-[14px] text-[#0F172A] dark:text-[#F1F5F9] focus:outline-none focus:ring-2 focus:ring-accent-ring"
-                />
-                <button
-                  type="submit"
-                  disabled={adminBusy}
-                  className="min-h-[40px] px-4 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-60 text-accent-on text-[13px] font-bold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring"
-                >
-                  {adminBusy ? '...' : 'Начислить'}
-                </button>
-              </div>
-            </div>
-          </form>
-        )}
 
         {/* Telegram channel +50 Stars bonus */}
         {onCheckChannelBonus && (

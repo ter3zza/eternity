@@ -640,8 +640,6 @@ export default function App() {
               channelBonusClaimed={serverMeta.channelBonusClaimed}
               checkingChannelBonus={checkingChannelBonus}
               onCheckChannelBonus={() => void handleCheckChannelBonus()}
-              isAdmin={serverMeta.isAdmin}
-              onAdminAddStars={handleAdminAddStars}
             />
           ) : (
             <>
@@ -885,6 +883,9 @@ export default function App() {
         onToggleTheme={handleToggleTheme}
         onChangeSettings={handleChangeSettings}
         onResetLocalData={handleResetLocalData}
+        isAdmin={serverMeta.isAdmin}
+        onAdminAddStars={handleAdminAddStars}
+        onNotify={showToast}
       />
 
       {toastMessage && (

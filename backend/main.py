@@ -618,9 +618,18 @@ def build_start_markup(channel_url: str | None, bonus_claimed: bool) -> dict[str
     rows: list[list[dict[str, Any]]] = []
     if MINI_APP_URL and MINI_APP_URL.startswith("https://"):
         rows.append([{"text": "Открыть магазин Eternity", "web_app": {"url": MINI_APP_URL}}])
+    if channel_url and bonus_claimed:
+        rows.append([{"text": "Наш Telegram-канал", "url": channel_url}])
+    if not rows:
+        return None
+    return {"inline_keyboard": rows}
+
+
+def build_channel_bonus_markup(channel_url: str | None) -> dict[str, Any] | None:
+    rows: list[list[dict[str, Any]]] = []
     if channel_url:
-        rows.append([{"text": f"Подписаться на канал (+{CHANNEL_BONUS_STARS} ★)", "url": channel_url}])
-    if CHANNEL_ID_RAW and not bonus_claimed:
+        rows.append([{"text": "Перейти на канал", "url": channel_url}])
+    if CHANNEL_ID_RAW:
         rows.append(
             [{"text": f"Проверить подписку (+{CHANNEL_BONUS_STARS} ★)", "callback_data": "check_channel_sub"}]
         )
@@ -1421,19 +1430,27 @@ async def telegram_webhook(
     command = parts[0].split("@")[0].lower() if parts else ""
     logger.info("Webhook command=%s sender_id=%s", command or "<text>", sender_id)
 
-    # 3. /start command -> welcome + open Mini App + channel +50 Stars bonus buttons
+    # 3. /start command -> welcome + dedicated channel subscription prompt (+50 Stars)
     if command == "/start":
         _, channel_url = await resolve_channel_info()
-        markup = build_start_markup(channel_url, sender_bonus_claimed)
-        welcome_lines = [
-            "Добро пожаловать в Eternity!",
-            "Открывайте магазин, покупайте товары и получайте файлы прямо сюда в личные сообщения.",
-        ]
+        welcome_markup = build_start_markup(channel_url, sender_bonus_claimed)
+        await send_text_dm(
+            sender_id,
+            "Добро пожаловать в Eternity!\nОткрывайте магазин, покупайте товары и получайте файлы прямо сюда в личные сообщения.",
+            reply_markup=welcome_markup,
+        )
         if CHANNEL_ID_RAW and not sender_bonus_claimed:
-            welcome_lines.append(
-                f"\nПодпишитесь на наш Telegram-канал и получите +{CHANNEL_BONUS_STARS} ★ на баланс после проверки!"
+            if not channel_url:
+                logger.warning(
+                    "CHANNEL_URL is empty and Telegram getChat did not return username/invite_link for CHANNEL_ID=%s",
+                    CHANNEL_ID_RAW,
+                )
+            bonus_markup = build_channel_bonus_markup(channel_url)
+            await send_text_dm(
+                sender_id,
+                f"Подпишитесь на наш Telegram-канал и получите +{CHANNEL_BONUS_STARS} ★ на баланс!\nПосле подписки нажмите кнопку «Проверить подписку» ниже — звёзды зачислятся автоматически.",
+                reply_markup=bonus_markup,
             )
-        await send_text_dm(sender_id, "\n".join(welcome_lines), reply_markup=markup)
         return {"ok": True}
 
     # 4. /balance command -> show real server-side balance

@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
-import { Bell, Check, Moon, Palette, RotateCcw, Sun, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Bell, Check, ChevronDown, Moon, Palette, RotateCcw, ShieldCheck, Sun, X } from 'lucide-react';
 import { ACCENT_PRESETS } from '../data/items';
 import type { ThemeMode, UserSettings } from '../types';
 
@@ -11,6 +11,9 @@ interface SettingsModalProps {
   onToggleTheme: () => void;
   onChangeSettings: (patch: Partial<UserSettings>) => void;
   onResetLocalData: () => void;
+  isAdmin?: boolean;
+  onAdminAddStars?: (amountStars: number, target?: string) => Promise<void>;
+  onNotify?: (msg: string) => void;
 }
 
 export function SettingsModal({
@@ -21,7 +24,30 @@ export function SettingsModal({
   onToggleTheme,
   onChangeSettings,
   onResetLocalData,
+  isAdmin = false,
+  onAdminAddStars,
+  onNotify,
 }: SettingsModalProps) {
+  const [ownerOpen, setOwnerOpen] = useState(false);
+  const [ownerTarget, setOwnerTarget] = useState('');
+  const [ownerAmount, setOwnerAmount] = useState('5000');
+  const [ownerBusy, setOwnerBusy] = useState(false);
+
+  const handleOwnerSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!onAdminAddStars || ownerBusy) return;
+    const parsed = Number.parseInt(ownerAmount.replace(/\s+/g, ''), 10);
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 1_000_000) {
+      onNotify?.('Укажите сумму от 1 до 1 000 000 ★');
+      return;
+    }
+    setOwnerBusy(true);
+    try {
+      await onAdminAddStars(parsed, ownerTarget.trim() || undefined);
+    } finally {
+      setOwnerBusy(false);
+    }
+  };
   useEffect(() => {
     if (!open) return;
 
@@ -192,6 +218,63 @@ export function SettingsModal({
               Сбросить локальный баланс и историю
             </button>
           </div>
+
+          {/* Discreet owner-only section (gated by server-verified ADMIN_TELEGRAM_ID) */}
+          {isAdmin && onAdminAddStars && (
+            <div className="pt-3 border-t border-slate-900/[0.06] dark:border-white/[0.07]">
+              <button
+                type="button"
+                aria-expanded={ownerOpen}
+                onClick={() => setOwnerOpen((prev) => !prev)}
+                className="w-full min-h-[40px] px-3 py-2 rounded-xl text-[12.5px] font-semibold text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] hover:bg-slate-100 dark:hover:bg-white/[0.05] inline-flex items-center justify-between transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 opacity-80" aria-hidden="true" />
+                  <span>Владелец</span>
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 transition-transform duration-200 ${
+                    ownerOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {ownerOpen && (
+                <form
+                  onSubmit={handleOwnerSubmit}
+                  data-testid="owner-panel"
+                  className="mt-2.5 p-3 rounded-2xl bg-[#F4F6F9] dark:bg-[#07090D] border border-slate-900/[0.06] dark:border-white/[0.08] space-y-2"
+                >
+                  <input
+                    type="text"
+                    value={ownerTarget}
+                    onChange={(e) => setOwnerTarget(e.target.value)}
+                    placeholder="Пусто (себе) или @username / ID"
+                    className="w-full h-10 px-3 rounded-xl bg-white dark:bg-[#10141C] border border-slate-900/[0.08] dark:border-white/[0.1] text-[14px] text-[#0F172A] dark:text-[#F1F5F9] placeholder:text-[#64748B] focus:outline-none focus:ring-2 focus:ring-accent-ring"
+                  />
+                  <div className="flex gap-2">
+                    <input
+                      type="number"
+                      min={1}
+                      max={1000000}
+                      step={1}
+                      value={ownerAmount}
+                      onChange={(e) => setOwnerAmount(e.target.value)}
+                      placeholder="Сумма"
+                      className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-white dark:bg-[#10141C] border border-slate-900/[0.08] dark:border-white/[0.1] font-mono text-[14px] text-[#0F172A] dark:text-[#F1F5F9] focus:outline-none focus:ring-2 focus:ring-accent-ring"
+                    />
+                    <button
+                      type="submit"
+                      disabled={ownerBusy}
+                      className="min-h-[40px] px-4 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-60 text-accent-on text-[13px] font-bold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring"
+                    >
+                      {ownerBusy ? '...' : 'Готово'}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>
