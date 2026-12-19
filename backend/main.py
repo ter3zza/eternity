@@ -13,7 +13,8 @@ import os
 import secrets
 import sqlite3
 import time
-from contextlib import asynccontextmanager
+from collections.abc import Iterator
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -153,12 +154,21 @@ CATALOG: dict[str, dict[str, Any]] = {
 # SQLite helpers (strictly parameterized queries)
 # ---------------------------------------------------------------------
 
-def get_db() -> sqlite3.Connection:
+@contextmanager
+def get_db() -> Iterator[sqlite3.Connection]:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH), timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
-    return conn
+    conn.execute("PRAGMA busy_timeout=15000;")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def init_db() -> None:
@@ -225,6 +235,13 @@ def init_db() -> None:
 def format_short_date(dt: datetime | None = None) -> str:
     current = dt or datetime.now(timezone.utc)
     return current.strftime("%d.%m.%Y")
+
+
+def safe_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
 
 
 def ensure_user(conn: sqlite3.Connection, telegram_id: int) -> sqlite3.Row:
@@ -483,6 +500,8 @@ async def lifespan(_app: FastAPI):
         logger.warning("TELEGRAM_BOT_TOKEN is empty — configure it in Render Environment.")
     if not WEBHOOK_SECRET:
         logger.warning("WEBHOOK_SECRET is empty — set it to protect /webhook/telegram.")
+    if MINI_APP_URL and not MINI_APP_URL.startswith("https://"):
+        logger.warning("MINI_APP_URL should start with https:// (got: %s)", MINI_APP_URL)
     yield
 
 
@@ -570,22 +589,44 @@ async def api_buy_with_balance(
                 )
             selected = cleaned
 
+    if item["is_subscription"] and item.get("has_free_forever_item") and body.freeForeverItemId:
+        candidate = CATALOG.get(body.freeForeverItemId)
+        if candidate is None or candidate["is_subscription"]:
+            raise HTTPException(status_code=400, detail="Неверный товар для подарка Ultra")
+
     with get_db() as conn:
         u = ensure_user(conn, telegram_id)
-        cur = conn.execute(
-            """
-            UPDATE users
-            SET balance_stars = balance_stars - ?
-            WHERE telegram_id = ? AND balance_stars >= ?
-            """,
-            (price, telegram_id, price),
-        )
-        if cur.rowcount != 1:
-            missing = max(price - int(u["balance_stars"]), 0)
-            raise HTTPException(
-                status_code=400,
-                detail=f"Не хватает {missing} ★ на балансе",
+        if not item["is_subscription"] and price > 0:
+            already_owned = conn.execute(
+                "SELECT 1 FROM purchases WHERE telegram_id = ? AND item_id = ?",
+                (telegram_id, item["id"]),
+            ).fetchone()
+            if already_owned:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Этот товар уже есть в ваших покупках",
+                )
+            if is_covered_by_sub(conn, telegram_id, item):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Этот товар уже доступен в вашей подписке",
+                )
+
+        if price > 0:
+            cur = conn.execute(
+                """
+                UPDATE users
+                SET balance_stars = balance_stars - ?
+                WHERE telegram_id = ? AND balance_stars >= ?
+                """,
+                (price, telegram_id, price),
             )
+            if cur.rowcount != 1:
+                missing = max(price - int(u["balance_stars"]), 0)
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Не хватает {missing} ★ на балансе",
+                )
 
         if item["is_subscription"]:
 
@@ -820,7 +861,7 @@ async def telegram_webhook(
         ok = (
             inv is not None
             and inv["status"] == "pending"
-            and int(pre_checkout.get("total_amount", -1)) == int(inv["amount_stars"])
+            and safe_int(pre_checkout.get("total_amount"), -1) == int(inv["amount_stars"])
             and pre_checkout.get("currency") == "XTR"
         )
         await tg_call(
@@ -837,7 +878,7 @@ async def telegram_webhook(
     if not message:
         return {"ok": True}
 
-    sender_id = int(message.get("from", {}).get("id", 0))
+    sender_id = safe_int(message.get("from", {}).get("id"), 0)
     if not sender_id:
         return {"ok": True}
 
@@ -846,9 +887,12 @@ async def telegram_webhook(
     if successful_payment:
         payload = successful_payment.get("invoice_payload", "")
         charge_id = successful_payment.get("telegram_payment_charge_id", "")
-        amount = int(successful_payment.get("total_amount", 0))
+        amount = safe_int(successful_payment.get("total_amount"), 0)
         now_dt = datetime.now(timezone.utc)
         now_ts = int(now_dt.timestamp())
+
+        if amount <= 0:
+            return {"ok": True}
 
         credited = False
         with get_db() as conn:
@@ -895,11 +939,13 @@ async def telegram_webhook(
         return {"ok": True}
 
     text = (message.get("text") or "").strip()
+    parts = text.split()
+    command = parts[0].split("@")[0].lower() if parts else ""
 
     # 3. /start command -> welcome + open Mini App button
-    if text.startswith("/start"):
+    if command == "/start":
         markup = None
-        if MINI_APP_URL:
+        if MINI_APP_URL and MINI_APP_URL.startswith("https://"):
             markup = {
                 "inline_keyboard": [
                     [{"text": "Открыть магазин Eternity", "web_app": {"url": MINI_APP_URL}}]
@@ -913,7 +959,7 @@ async def telegram_webhook(
         return {"ok": True}
 
     # 4. /balance command -> show real server-side balance
-    if text.startswith("/balance"):
+    if command == "/balance":
         with get_db() as conn:
             u = ensure_user(conn, sender_id)
             balance = u["balance_stars"]
@@ -921,10 +967,9 @@ async def telegram_webhook(
         return {"ok": True}
 
     # 5. Owner-only test top-up command (strictly bound to ADMIN_TELEGRAM_ID; zero promo UI)
-    if text.startswith("/addstars"):
+    if command == "/addstars":
         if not ADMIN_TELEGRAM_ID or sender_id != ADMIN_TELEGRAM_ID:
             return {"ok": True}
-        parts = text.split()
         if len(parts) < 2 or not parts[1].isdigit():
             await send_text_dm(sender_id, "Использование: /addstars <число_звёзд>")
             return {"ok": True}

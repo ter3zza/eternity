@@ -152,6 +152,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const inFlightOrderRef = useRef(false);
 
   const mergeServerState = (prev: UserProfileState, server: ServerUserState): UserProfileState => ({
     ...prev,
@@ -192,6 +193,19 @@ export default function App() {
           // Keep last cached state if server is cold-starting on Render free tier.
         });
     }
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && isBackendEnabled()) {
+        void fetchServerProfile()
+          .then((server) => {
+            setProfile((prev) => mergeServerState(prev, server));
+          })
+          .catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, []);
 
   useEffect(() => {
@@ -330,6 +344,8 @@ export default function App() {
   const handleBuyDirect = (item: CatalogItem) => {
     if (item.priceStars <= 0 && item.delivery) {
       if (isBackendEnabled()) {
+        if (inFlightOrderRef.current) return;
+        inFlightOrderRef.current = true;
         void buyWithServerBalance({ itemId: item.id, selectedCategories: [] })
           .then(({ state, dmSent }) => {
             triggerHaptic('light');
@@ -344,6 +360,9 @@ export default function App() {
           })
           .catch((err) => {
             showToast(err instanceof Error ? err.message : 'Ошибка получения файла');
+          })
+          .finally(() => {
+            inFlightOrderRef.current = false;
           });
         return;
       }
@@ -376,6 +395,8 @@ export default function App() {
         showToast(`Не хватает ${formatStars(missing)} на балансе`);
         return;
       }
+      if (inFlightOrderRef.current) return;
+      inFlightOrderRef.current = true;
       void buyWithServerBalance({
         itemId: item.id,
         selectedCategories,
@@ -406,6 +427,9 @@ export default function App() {
         })
         .catch((err) => {
           showToast(err instanceof Error ? err.message : 'Ошибка оплаты на сервере');
+        })
+        .finally(() => {
+          inFlightOrderRef.current = false;
         });
       return;
     }
@@ -438,6 +462,8 @@ export default function App() {
 
   const handleClaimUltraFreeItem = (item: CatalogItem) => {
     if (isBackendEnabled()) {
+      if (inFlightOrderRef.current) return;
+      inFlightOrderRef.current = true;
       void claimServerUltraGift(item.id)
         .then(({ state, dmSent }) => {
           triggerHaptic('light');
@@ -454,6 +480,9 @@ export default function App() {
         })
         .catch((err) => {
           showToast(err instanceof Error ? err.message : 'Не удалось забрать подарок Ultra');
+        })
+        .finally(() => {
+          inFlightOrderRef.current = false;
         });
       return;
     }
